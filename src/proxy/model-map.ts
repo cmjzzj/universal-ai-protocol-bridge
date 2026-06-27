@@ -16,6 +16,28 @@ export const DEFAULT_MODEL_MAP: Record<string, Record<string, string>> = {
   },
 };
 
+/**
+ * Attempt a wildcard match against a model map.
+ * Patterns use '*' as a capture group; matched segments are substituted
+ * into the target string.
+ */
+function wildcardMatch(model: string, map: Record<string, string>): string | null {
+  for (const pattern of Object.keys(map)) {
+    if (!pattern.includes('*')) continue;
+    const parts = pattern.split('*');
+    const escaped = parts.map(p => p.replace(/[.*+?^${}()|[\\]\\]/g, '\\$&'));
+    const regex = new RegExp('^' + escaped.join('(.+)') + '$');
+    const m = model.match(regex);
+    if (!m) continue;
+    const captures = m.slice(1);
+    let target = map[pattern];
+    if (typeof target !== 'string') continue;
+    for (const cap of captures) target = target.replace('*', cap);
+    return target;
+  }
+  return null;
+}
+
 export function resolveModel(
   requestedModel: string,
   targetProtocol: string,
@@ -35,23 +57,8 @@ export function resolveModel(
 
   // d) Wildcard match in user map
   if (userModelMap) {
-    for (const pattern of Object.keys(userModelMap)) {
-      if (!pattern.includes('*')) continue;
-      // Build regex by replacing '*' with '(.+)' and escaping other chars
-      const parts = pattern.split('*');
-      const escaped = parts.map(p => p.replace(/[.*+?^${}()|[\\]\\]/g, '\\$&'));
-      const regex = new RegExp('^' + escaped.join('(.+)') + '$');
-      const m = normalizedModel.match(regex);
-      if (!m) continue;
-      // captures correspond to '*' occurrences in pattern
-      const captures = m.slice(1);
-      let target = userModelMap?.[pattern];
-      if (typeof target !== 'string') continue;
-      for (const cap of captures) {
-        target = target.replace('*', cap);
-      }
-      return target;
-    }
+    const result = wildcardMatch(normalizedModel, userModelMap);
+    if (result) return result;
   }
 
   // e) Exact match in DEFAULT_MODEL_MAP
@@ -63,19 +70,8 @@ export function resolveModel(
 
   // f) Wildcard match in DEFAULT_MODEL_MAP
   if (defaultMap) {
-    for (const pattern of Object.keys(defaultMap)) {
-      if (!pattern.includes('*')) continue;
-      const parts = pattern.split('*');
-      const escaped = parts.map(p => p.replace(/[.*+?^${}()|[\\]\\]/g, '\\$&'));
-      const regex = new RegExp('^' + escaped.join('(.+)') + '$');
-      const m = normalizedModel.match(regex);
-      if (!m) continue;
-      const captures = m.slice(1);
-      let target = defaultMap?.[pattern];
-      if (typeof target !== 'string') continue;
-      for (const cap of captures) target = target.replace('*', cap);
-      return target;
-    }
+    const result = wildcardMatch(normalizedModel, defaultMap);
+    if (result) return result;
   }
 
   // g) Fallback to original

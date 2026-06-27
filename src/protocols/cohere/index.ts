@@ -6,6 +6,7 @@ import type { ProxyConfig } from '../../config/types.js';
 import type { ProtocolAdapter, SerializedRequest } from '../registry.js';
 import { createSSEDecoder, formatSSE, formatSSEDone } from '../../streaming/adapters/sse.js';
 import { chainTransformStreams } from '../../streaming/pipeline.js';
+import { safeParseJSON, serializeToolCallToOpenAI, extractText, filterToolCalls, jsonResponse, applyAuthHeaders } from '../shared.js';
 
 const STOP_REASON_MAP: Record<string, CanonicalStopReason> = {
   COMPLETE: 'end_turn', MAX_TOKENS: 'max_tokens', TOOL_CALL: 'tool_use', STOP_SEQUENCE: 'stop_sequence', ERROR: 'error',
@@ -36,7 +37,7 @@ export function parseCohereRequest(body: unknown): CanonicalRequest {
     if (toolCalls) {
       for (const tc of toolCalls) {
         const fn = tc['function'] as Record<string, string> | undefined;
-        content.push({ type: 'tool_call', id: tc['id'] as string, name: fn?.['name'] ?? '', arguments: JSON.parse(fn?.['arguments'] ?? '{}') });
+        content.push({ type: 'tool_call', id: tc['id'] as string, name: fn?.['name'] ?? '', arguments: safeParseJSON(fn?.['arguments']) });
       }
     }
 
@@ -50,7 +51,7 @@ export function parseCohereRequest(body: unknown): CanonicalRequest {
 
   const tools = (b['tools'] as Array<Record<string, unknown>> | undefined)?.map(t => {
     const fn = t['function'] as Record<string, unknown>;
-    return { name: fn['name'] as string, description: fn['description'] as string | undefined, parameters: fn['parameters'] as import('../../canonical/types.js').CanonicalToolDefinition['parameters'] };
+    return { name: fn['name'] as string, description: fn['description'] as string | undefined, parameters: fn['parameters'] as import('../../canonical/types.js').CanonicalToolDefinition['parameters'] }; // protocol-specific field names
   });
 
   return {
@@ -79,14 +80,10 @@ export function serializeCohereRequest(canonical: CanonicalRequest, config: Prox
       }
       continue;
     }
-    const textParts = msg.content.filter(p => p.type === 'text');
-    const toolCalls = msg.content.filter(p => p.type === 'tool_call');
-    const msgObj: Record<string, unknown> = { role: msg.role, content: textParts.map(p => (p as import('../../canonical/types.js').CanonicalTextPart).text).join('') };
+    const toolCalls = filterToolCalls(msg.content);
+    const msgObj: Record<string, unknown> = { role: msg.role, content: extractText(msg.content) };
     if (toolCalls.length) {
-      msgObj['tool_calls'] = toolCalls.map(p => {
-        const tc = p as import('../../canonical/types.js').CanonicalToolCallPart;
-        return { id: tc.id, type: 'function', function: { name: tc.name, arguments: JSON.stringify(tc.arguments) } };
-      });
+      msgObj['tool_calls'] = toolCalls.map(serializeToolCallToOpenAI);
     }
     messages.push(msgObj);
   }
@@ -100,9 +97,8 @@ export function serializeCohereRequest(canonical: CanonicalRequest, config: Prox
   if (canonical.stopSequences?.length) body['stop_sequences'] = canonical.stopSequences;
   if (tools?.length) body['tools'] = tools;
 
-  const auth = config.auth;
   const headers: Record<string, string> = { 'Content-Type': 'application/json' };
-  if (auth.type === 'bearer') headers['Authorization'] = `Bearer ${auth.token}`;
+  applyAuthHeaders(headers, config.auth);
 
   return { url: `${config.targetBaseUrl}/v2/chat`, body, headers };
 }
@@ -121,7 +117,7 @@ export function parseCohereResponse(body: unknown): CanonicalResponse {
   if (toolCalls) {
     for (const tc of toolCalls) {
       const fn = tc['function'] as Record<string, string>;
-      content.push({ type: 'tool_call', id: tc['id'] as string, name: fn['name'] ?? '', arguments: JSON.parse(fn['arguments'] ?? '{}') });
+      content.push({ type: 'tool_call', id: tc['id'] as string, name: fn['name'] ?? '', arguments: safeParseJSON(fn['arguments']) });
     }
   }
 
@@ -136,18 +132,16 @@ export function parseCohereResponse(body: unknown): CanonicalResponse {
 
 export function serializeCohereResponse(canonical: CanonicalResponse): Response {
   const STOP_MAP: Record<CanonicalStopReason, string> = { end_turn: 'COMPLETE', tool_use: 'TOOL_CALL', max_tokens: 'MAX_TOKENS', stop_sequence: 'STOP_SEQUENCE', error: 'ERROR' };
-  const content = canonical.content.filter(p => p.type === 'text').map(p => ({ type: 'text', text: (p as import('../../canonical/types.js').CanonicalTextPart).text }));
-  const toolCalls = canonical.content.filter(p => p.type === 'tool_call').map(p => {
-    const tc = p as import('../../canonical/types.js').CanonicalToolCallPart;
-    return { id: tc.id, type: 'function', function: { name: tc.name, arguments: JSON.stringify(tc.arguments) } };
-  });
+  const textParts = canonical.content.filter(p => p.type === 'text');
+  const content = textParts.map(p => ({ type: 'text', text: (p as import('../../canonical/types.js').CanonicalTextPart).text }));
+  const toolCalls = filterToolCalls(canonical.content).map(serializeToolCallToOpenAI);
   const body = {
     id: canonical.id,
     finish_reason: STOP_MAP[canonical.stopReason],
     message: { role: 'assistant', content, ...(toolCalls.length ? { tool_calls: toolCalls } : {}) },
     usage: { billed_units: { input_tokens: canonical.usage.inputTokens, output_tokens: canonical.usage.outputTokens } },
   };
-  return new Response(JSON.stringify(body), { headers: { 'Content-Type': 'application/json' } });
+  return jsonResponse(body);
 }
 
 export function createCohereInboundStreamTransformer(): TransformStream<Uint8Array, CanonicalStreamEvent> {

@@ -9,6 +9,7 @@ import { parseAnthropicRequest, parseAnthropicResponse, serializeAnthropicRespon
 import { createBedrockEventStreamDecoder } from '../../streaming/adapters/bedrock-events.js';
 import { chainTransformStreams } from '../../streaming/pipeline.js';
 import { signRequest } from './sigv4.js';
+import { serializeAnthropicContentBlocks, ANTHROPIC_STOP_REASON_MAP } from '../shared.js';
 
 // Bedrock request body is the same as Anthropic but without the model field
 // and with anthropic_version added
@@ -19,14 +20,7 @@ export function serializeBedrockRequest(canonical: CanonicalRequest, config: Pro
   const messages: unknown[] = [];
   for (const msg of canonical.messages) {
     if (msg.role === 'system') continue;
-    const blocks: unknown[] = [];
-    for (const part of msg.content) {
-      if (part.type === 'text') blocks.push({ type: 'text', text: part.text });
-      else if (part.type === 'image') blocks.push({ type: 'image', source: { type: 'base64', media_type: part.mediaType, data: part.data } });
-      else if (part.type === 'tool_call') blocks.push({ type: 'tool_use', id: part.id, name: part.name, input: part.arguments });
-      else if (part.type === 'tool_result') blocks.push({ type: 'tool_result', tool_use_id: part.toolCallId, content: part.content });
-    }
-    messages.push({ role: msg.role === 'tool' ? 'user' : msg.role, content: blocks });
+    messages.push({ role: msg.role === 'tool' ? 'user' : msg.role, content: serializeAnthropicContentBlocks(msg.content) });
   }
 
   const body: Record<string, unknown> = {
@@ -102,8 +96,7 @@ export function createBedrockInboundStreamTransformer(): TransformStream<Uint8Ar
         } else if (type === 'message_delta') {
           const delta = parsed['delta'] as Record<string, unknown>;
           const usage = parsed['usage'] as Record<string, number> ?? {};
-          const STOP_MAP: Record<string, import('../../canonical/types.js').CanonicalStopReason> = { end_turn: 'end_turn', max_tokens: 'max_tokens', tool_use: 'tool_use', stop_sequence: 'stop_sequence' };
-          controller.enqueue({ type: 'message_end', stopReason: STOP_MAP[delta['stop_reason'] as string] ?? 'end_turn', outputTokens: usage['output_tokens'] ?? 0 });
+          controller.enqueue({ type: 'message_end', stopReason: ANTHROPIC_STOP_REASON_MAP[delta['stop_reason'] as string] ?? 'end_turn', outputTokens: usage['output_tokens'] ?? 0 });
         }
       }
     }

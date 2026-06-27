@@ -6,6 +6,7 @@ import type { ProxyConfig } from '../../config/types.js';
 import type { ProtocolAdapter, SerializedRequest } from '../registry.js';
 import { createJSONLinesDecoder, formatJSONLine } from '../../streaming/adapters/jsonlines.js';
 import { chainTransformStreams } from '../../streaming/pipeline.js';
+import { extractText, jsonResponse } from '../shared.js';
 
 export function parseOllamaRequest(body: unknown): CanonicalRequest {
   const b = body as Record<string, unknown>;
@@ -37,8 +38,7 @@ export function serializeOllamaRequest(canonical: CanonicalRequest, config: Prox
   const messages: unknown[] = [];
   if (canonical.systemPrompt) messages.push({ role: 'system', content: canonical.systemPrompt });
   for (const msg of canonical.messages) {
-    const text = msg.content.filter(p => p.type === 'text').map(p => (p as import('../../canonical/types.js').CanonicalTextPart).text).join('');
-    messages.push({ role: msg.role, content: text });
+    messages.push({ role: msg.role, content: extractText(msg.content) });
   }
 
   const options: Record<string, unknown> = {};
@@ -68,16 +68,15 @@ export function parseOllamaResponse(body: unknown): CanonicalResponse {
 }
 
 export function serializeOllamaResponse(canonical: CanonicalResponse): Response {
-  const text = canonical.content.find(p => p.type === 'text');
   const body = {
     model: canonical.model,
     created_at: new Date().toISOString(),
-    message: { role: 'assistant', content: text ? (text as import('../../canonical/types.js').CanonicalTextPart).text : '' },
+    message: { role: 'assistant', content: extractText(canonical.content) },
     done: true,
     prompt_eval_count: canonical.usage.inputTokens,
     eval_count: canonical.usage.outputTokens,
   };
-  return new Response(JSON.stringify(body), { headers: { 'Content-Type': 'application/json' } });
+  return jsonResponse(body);
 }
 
 export function createOllamaInboundStreamTransformer(): TransformStream<Uint8Array, CanonicalStreamEvent> {
