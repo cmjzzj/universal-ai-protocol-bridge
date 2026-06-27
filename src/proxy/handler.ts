@@ -1,5 +1,6 @@
 import type { ProxyConfig } from '../config/types.js';
 import { ErrorCode, createErrorResponse } from '../config/errors.js';
+import { validateTargetUrl, sanitizeUpstreamError } from '../config/validation.js';
 import { getAdapter } from '../protocols/registry.js';
 import { createStreamingResponse } from '../streaming/pipeline.js';
 import { resolveModel } from './model-map.js';
@@ -12,6 +13,12 @@ export async function handleProxyRequest(
   config: ProxyConfig,
   upstreamPath: string
 ): Promise<Response> {
+  // Validate targetBaseUrl against SSRF at proxy time as well
+  const urlCheck = validateTargetUrl(config.targetBaseUrl);
+  if (!urlCheck.valid) {
+    return createErrorResponse(ErrorCode.PROXY_ERROR, urlCheck.error ?? 'Invalid target URL');
+  }
+
   const sourceAdapter = getAdapter(config.sourceProtocol);
   const targetAdapter = getAdapter(config.targetProtocol);
 
@@ -74,11 +81,11 @@ export async function handleProxyRequest(
       const retryAfter = upstreamResponse.headers.get('Retry-After');
       return createErrorResponse(
         ErrorCode.RATE_LIMITED,
-        `Upstream rate limited: ${errBody}`,
+        `Upstream rate limited: ${sanitizeUpstreamError(errBody)}`,
         retryAfter ? parseInt(retryAfter, 10) : undefined,
       );
     }
-    return createErrorResponse(ErrorCode.UPSTREAM_ERROR, `Upstream error ${upstreamResponse.status}: ${errBody}`);
+    return createErrorResponse(ErrorCode.UPSTREAM_ERROR, `Upstream error ${upstreamResponse.status}: ${sanitizeUpstreamError(errBody)}`);
   }
 
   // Handle streaming

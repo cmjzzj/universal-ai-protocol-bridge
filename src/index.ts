@@ -33,9 +33,9 @@ export default {
     if (request.method === 'OPTIONS') {
       return new Response(null, {
         headers: {
-          'Access-Control-Allow-Origin': '*',
+          'Access-Control-Allow-Origin': getAllowedOrigin(request),
           'Access-Control-Allow-Methods': 'GET, POST, OPTIONS',
-          'Access-Control-Allow-Headers': '*',
+          'Access-Control-Allow-Headers': 'Content-Type, Authorization, x-api-key, anthropic-version, x-goog-api-key',
           'Access-Control-Max-Age': '86400',
         },
       });
@@ -44,7 +44,7 @@ export default {
     // UI routes: /, /api/generate-url, /api/protocols
     if (path === '/' || path.startsWith('/api/')) {
       const response = await handleUIRequest(request, env);
-      return addCORSHeaders(response);
+      return addCORSHeaders(response, request);
     }
 
     // Proxy routes: /proxy/{token}/{...path}
@@ -80,9 +80,24 @@ export default {
   },
 } satisfies ExportedHandler<Env>;
 
-function addCORSHeaders(response: Response): Response {
+function getAllowedOrigin(request: Request): string {
+  const origin = request.headers.get('Origin');
+  if (!origin) return '*';
+  const requestHost = new URL(request.url).host;
+  try {
+    const originHost = new URL(origin).host;
+    if (originHost === requestHost) return origin;
+  } catch { /* invalid origin */ }
+  return '*';
+}
+
+function addCORSHeaders(response: Response, request?: Request): Response {
   const headers = new Headers(response.headers);
-  headers.set('Access-Control-Allow-Origin', '*');
+  const origin = request ? getAllowedOrigin(request) : '*';
+  headers.set('Access-Control-Allow-Origin', origin);
+  if (origin !== '*') {
+    headers.set('Vary', 'Origin');
+  }
   return new Response(response.body, { status: response.status, headers });
 }
 

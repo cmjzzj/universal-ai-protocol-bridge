@@ -2,6 +2,7 @@ import type { Env } from '../config/types.js';
 import type { ProxyConfig } from '../config/types.js';
 import { encryptConfig } from '../config/crypto.js';
 import { ErrorCode, createErrorResponse } from '../config/errors.js';
+import { isValidProtocolId, validateTargetUrl } from '../config/validation.js';
 import { generateConfigSnippets } from './config-generator.js';
 import { getUITemplate } from './template.js';
 
@@ -36,13 +37,26 @@ async function handleGenerateUrl(request: Request, env: Env): Promise<Response> 
     return createErrorResponse(ErrorCode.INVALID_JSON, 'Invalid JSON');
   }
 
-  if (!config.targetBaseUrl) return createErrorResponse(ErrorCode.INVALID_JSON, 'targetBaseUrl is required');
   if (!config.sourceProtocol) return createErrorResponse(ErrorCode.INVALID_JSON, 'sourceProtocol is required');
   if (!config.targetProtocol) return createErrorResponse(ErrorCode.INVALID_JSON, 'targetProtocol is required');
-  if (config.version !== 1) config.version = 1;
+  if (!config.targetBaseUrl) return createErrorResponse(ErrorCode.INVALID_JSON, 'targetBaseUrl is required');
+
+  if (!isValidProtocolId(config.sourceProtocol)) {
+    return createErrorResponse(ErrorCode.INVALID_JSON, `Invalid sourceProtocol: ${config.sourceProtocol}`);
+  }
+  if (!isValidProtocolId(config.targetProtocol)) {
+    return createErrorResponse(ErrorCode.INVALID_JSON, `Invalid targetProtocol: ${config.targetProtocol}`);
+  }
 
   // Remove trailing slash from base URL
   config.targetBaseUrl = config.targetBaseUrl.replace(/\/$/, '');
+
+  const urlCheck = validateTargetUrl(config.targetBaseUrl);
+  if (!urlCheck.valid) {
+    return createErrorResponse(ErrorCode.INVALID_JSON, urlCheck.error ?? 'Invalid targetBaseUrl');
+  }
+
+  if (config.version !== 1) config.version = 1;
 
   const token = await encryptConfig(config, env.WORKER_SECRET);
   const workerUrl = new URL(request.url);
