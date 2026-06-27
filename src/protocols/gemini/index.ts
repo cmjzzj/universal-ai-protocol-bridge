@@ -6,6 +6,7 @@ import type { ProxyConfig } from '../../config/types.js';
 import type { ProtocolAdapter, SerializedRequest } from '../registry.js';
 import { createSSEDecoder, formatSSE } from '../../streaming/adapters/sse.js';
 import { chainTransformStreams } from '../../streaming/pipeline.js';
+import { jsonResponse } from '../shared.js';
 
 const FINISH_REASON_MAP: Record<string, CanonicalStopReason> = {
   STOP: 'end_turn', MAX_TOKENS: 'max_tokens', SAFETY: 'end_turn', RECITATION: 'end_turn', OTHER: 'end_turn',
@@ -204,7 +205,7 @@ export function serializeGeminiResponse(canonical: CanonicalResponse): Response 
     candidates: [{ content: { parts, role: 'model' }, finishReason: STOP_MAP[canonical.stopReason], index: 0 }],
     usageMetadata: { promptTokenCount: canonical.usage.inputTokens, candidatesTokenCount: canonical.usage.outputTokens, totalTokenCount: canonical.usage.inputTokens + canonical.usage.outputTokens },
   };
-  return new Response(JSON.stringify(body), { headers: { 'Content-Type': 'application/json' } });
+  return jsonResponse(body);
 }
 
 // ── Streaming ─────────────────────────────────────────────────────────────────

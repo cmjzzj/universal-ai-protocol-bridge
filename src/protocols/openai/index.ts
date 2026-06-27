@@ -6,6 +6,7 @@ import type { ProxyConfig } from '../../config/types.js';
 import type { ProtocolAdapter, SerializedRequest } from '../registry.js';
 import { createSSEDecoder, formatSSE, formatSSEDone } from '../../streaming/adapters/sse.js';
 import { chainTransformStreams } from '../../streaming/pipeline.js';
+import { safeParseJSON, serializeToolCallToOpenAI, extractText, filterToolCalls, filterToolResults, jsonResponse, applyAuthHeaders } from '../shared.js';
 
 // ── Inbound (OpenAI → Canonical) ──────────────────────────────────────────────
 
@@ -72,13 +73,11 @@ function parseOpenAIMessage(msg: Record<string, unknown>): CanonicalMessage {
     if (toolCalls) {
       for (const tc of toolCalls) {
         const fn = tc['function'] as Record<string, string>;
-        let args: Record<string, unknown>;
-        try { args = JSON.parse(fn['arguments'] ?? '{}'); } catch { args = {}; }
         content.push({
           type: 'tool_call',
           id: (tc['id'] as string) ?? '',
           name: fn['name'] ?? '',
-          arguments: args,
+          arguments: safeParseJSON(fn['arguments']),
         });
       }
     }
@@ -161,9 +160,8 @@ export function serializeOpenAIRequest(canonical: CanonicalRequest, config: Prox
   if (toolChoice !== undefined) body['tool_choice'] = toolChoice;
   if (canonical.stream) body['stream_options'] = { include_usage: true };
 
-  const auth = config.auth;
   const headers: Record<string, string> = { 'Content-Type': 'application/json' };
-  if (auth.type === 'bearer') headers['Authorization'] = `Bearer ${auth.token}`;
+  applyAuthHeaders(headers, config.auth);
 
   return {
     url: `${normalizeOpenAIBaseUrl(config.targetBaseUrl)}/chat/completions`,
@@ -174,23 +172,15 @@ export function serializeOpenAIRequest(canonical: CanonicalRequest, config: Prox
 
 function serializeOpenAIMessage(msg: CanonicalMessage): unknown[] {
   if (msg.role === 'tool') {
-    return msg.content
-      .filter(p => p.type === 'tool_result')
-      .map(p => {
-        const tr = p as import('../../canonical/types.js').CanonicalToolResultPart;
-        return { role: 'tool', tool_call_id: tr.toolCallId, content: tr.content };
-      });
+    return filterToolResults(msg.content)
+      .map(tr => ({ role: 'tool', tool_call_id: tr.toolCallId, content: tr.content }));
   }
 
   if (msg.role === 'assistant') {
-    const textParts = msg.content.filter(p => p.type === 'text');
-    const toolCalls = msg.content.filter(p => p.type === 'tool_call');
-    const result: Record<string, unknown> = { role: 'assistant', content: textParts.map(p => (p as import('../../canonical/types.js').CanonicalTextPart).text).join('') || null };
+    const toolCalls = filterToolCalls(msg.content);
+    const result: Record<string, unknown> = { role: 'assistant', content: extractText(msg.content) || null };
     if (toolCalls.length) {
-      result['tool_calls'] = toolCalls.map(p => {
-        const tc = p as import('../../canonical/types.js').CanonicalToolCallPart;
-        return { id: tc.id, type: 'function', function: { name: tc.name, arguments: JSON.stringify(tc.arguments) } };
-      });
+      result['tool_calls'] = filterToolCalls(msg.content).map(serializeToolCallToOpenAI);
     }
     return [result];
   }
@@ -199,7 +189,7 @@ function serializeOpenAIMessage(msg: CanonicalMessage): unknown[] {
   const textParts = msg.content.filter(p => p.type === 'text');
   const imageParts = msg.content.filter(p => p.type === 'image');
   if (imageParts.length === 0) {
-    return [{ role: 'user', content: textParts.map(p => (p as import('../../canonical/types.js').CanonicalTextPart).text).join('') }];
+    return [{ role: 'user', content: extractText(msg.content) }];
   }
   const contentArr: unknown[] = [];
   for (const p of msg.content) {
@@ -231,9 +221,7 @@ export function parseOpenAIResponse(body: unknown): CanonicalResponse {
   if (toolCalls) {
     for (const tc of toolCalls) {
       const fn = tc['function'] as Record<string, string>;
-      let args: Record<string, unknown>;
-      try { args = JSON.parse(fn['arguments'] ?? '{}'); } catch { args = {}; }
-      content.push({ type: 'tool_call', id: tc['id'] as string, name: fn['name'] ?? '', arguments: args });
+      content.push({ type: 'tool_call', id: tc['id'] as string, name: fn['name'] ?? '', arguments: safeParseJSON(fn['arguments']) });
     }
   }
 
@@ -248,7 +236,7 @@ export function parseOpenAIResponse(body: unknown): CanonicalResponse {
 
 export function serializeOpenAIResponse(canonical: CanonicalResponse): Response {
   const textContent = canonical.content.find(p => p.type === 'text');
-  const toolCalls = canonical.content.filter(p => p.type === 'tool_call');
+  const toolCalls = filterToolCalls(canonical.content);
 
   const STOP_REASON_MAP: Record<CanonicalStopReason, string> = {
     end_turn: 'stop', tool_use: 'tool_calls', max_tokens: 'length', stop_sequence: 'stop', error: 'stop',
@@ -259,10 +247,10 @@ export function serializeOpenAIResponse(canonical: CanonicalResponse): Response 
     content: textContent ? (textContent as import('../../canonical/types.js').CanonicalTextPart).text : null,
   };
   if (toolCalls.length) {
-    message['tool_calls'] = toolCalls.map((p, i) => {
-      const tc = p as import('../../canonical/types.js').CanonicalToolCallPart;
-      return { id: tc.id, type: 'function', index: i, function: { name: tc.name, arguments: JSON.stringify(tc.arguments) } };
-    });
+    message['tool_calls'] = toolCalls.map((tc, i) => ({
+      ...serializeToolCallToOpenAI(tc),
+      index: i,
+    }));
   }
 
   const body = {
@@ -274,7 +262,7 @@ export function serializeOpenAIResponse(canonical: CanonicalResponse): Response 
     usage: { prompt_tokens: canonical.usage.inputTokens, completion_tokens: canonical.usage.outputTokens, total_tokens: canonical.usage.inputTokens + canonical.usage.outputTokens },
   };
 
-  return new Response(JSON.stringify(body), { headers: { 'Content-Type': 'application/json' } });
+  return jsonResponse(body);
 }
 
 // ── Streaming ─────────────────────────────────────────────────────────────────

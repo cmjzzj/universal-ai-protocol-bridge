@@ -6,6 +6,7 @@ import type { ProxyConfig } from '../../config/types.js';
 import type { ProtocolAdapter, SerializedRequest } from '../registry.js';
 import { createSSEDecoder, formatSSE, formatSSEDone } from '../../streaming/adapters/sse.js';
 import { chainTransformStreams } from '../../streaming/pipeline.js';
+import { filterToolResults, jsonResponse, applyAuthHeaders, serializeAnthropicContentBlocks, ANTHROPIC_STOP_REASON_MAP } from '../shared.js';
 
 // ── Inbound (Anthropic → Canonical) ──────────────────────────────────────────
 
@@ -130,13 +131,11 @@ export function serializeAnthropicRequest(canonical: CanonicalRequest, config: P
   // Pass through any extension fields (thinking, betas, etc.)
   if (canonical.extensions) Object.assign(body, canonical.extensions);
 
-  const auth = config.auth;
   const headers: Record<string, string> = {
     'Content-Type': 'application/json',
     'anthropic-version': '2023-06-01',
   };
-  if (auth.type === 'bearer') headers['Authorization'] = `Bearer ${auth.token}`;
-  else if (auth.type === 'x-api-key') headers['x-api-key'] = auth.key;
+  applyAuthHeaders(headers, config.auth);
 
   return { url: `${config.targetBaseUrl}/v1/messages`, body, headers };
 }
@@ -146,31 +145,17 @@ function serializeAnthropicMessage(msg: CanonicalMessage): unknown | null {
 
   if (msg.role === 'tool') {
     // tool results go into a user message as tool_result blocks
-    const blocks = msg.content
-      .filter(p => p.type === 'tool_result')
-      .map(p => {
-        const tr = p as import('../../canonical/types.js').CanonicalToolResultPart;
-        return { type: 'tool_result', tool_use_id: tr.toolCallId, content: tr.content, is_error: tr.isError };
-      });
+    const blocks = filterToolResults(msg.content)
+      .map(tr => ({ type: 'tool_result', tool_use_id: tr.toolCallId, content: tr.content, is_error: tr.isError }));
     return { role: 'user', content: blocks };
   }
 
-  const blocks: unknown[] = [];
-  for (const part of msg.content) {
-    if (part.type === 'text') blocks.push({ type: 'text', text: part.text });
-    else if (part.type === 'image') blocks.push({ type: 'image', source: { type: 'base64', media_type: part.mediaType, data: part.data } });
-    else if (part.type === 'tool_call') blocks.push({ type: 'tool_use', id: part.id, name: part.name, input: part.arguments });
-    else if (part.type === 'tool_result') blocks.push({ type: 'tool_result', tool_use_id: part.toolCallId, content: part.content });
-  }
-
-  return { role: msg.role, content: blocks };
+  return { role: msg.role, content: serializeAnthropicContentBlocks(msg.content) };
 }
 
 // ── Response (Anthropic → Canonical) ─────────────────────────────────────────
 
-const STOP_REASON_MAP: Record<string, CanonicalStopReason> = {
-  end_turn: 'end_turn', max_tokens: 'max_tokens', tool_use: 'tool_use', stop_sequence: 'stop_sequence',
-};
+
 
 export function parseAnthropicResponse(body: unknown): CanonicalResponse {
   const b = body as Record<string, unknown>;
@@ -188,7 +173,7 @@ export function parseAnthropicResponse(body: unknown): CanonicalResponse {
     id: b['id'] as string ?? crypto.randomUUID(),
     model: b['model'] as string ?? '',
     content,
-    stopReason: STOP_REASON_MAP[b['stop_reason'] as string] ?? 'end_turn',
+    stopReason: ANTHROPIC_STOP_REASON_MAP[b['stop_reason'] as string] ?? 'end_turn',
     stopSequence: b['stop_sequence'] as string | undefined,
     usage: { inputTokens: usage['input_tokens'] ?? 0, outputTokens: usage['output_tokens'] ?? 0 },
   };
@@ -217,7 +202,7 @@ export function serializeAnthropicResponse(canonical: CanonicalResponse): Respon
     usage: { input_tokens: canonical.usage.inputTokens, output_tokens: canonical.usage.outputTokens },
   };
 
-  return new Response(JSON.stringify(body), { headers: { 'Content-Type': 'application/json' } });
+  return jsonResponse(body);
 }
 
 // ── Streaming ─────────────────────────────────────────────────────────────────
@@ -264,7 +249,7 @@ export function createAnthropicInboundStreamTransformer(): TransformStream<Uint8
       } else if (type === 'message_delta') {
         const delta = parsed['delta'] as Record<string, unknown>;
         const usage = parsed['usage'] as Record<string, number> ?? {};
-        controller.enqueue({ type: 'message_end', stopReason: STOP_REASON_MAP[delta['stop_reason'] as string] ?? 'end_turn', outputTokens: usage['output_tokens'] ?? 0 });
+        controller.enqueue({ type: 'message_end', stopReason: ANTHROPIC_STOP_REASON_MAP[delta['stop_reason'] as string] ?? 'end_turn', outputTokens: usage['output_tokens'] ?? 0 });
       }
     }
   });
