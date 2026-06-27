@@ -64,8 +64,8 @@ export function createBedrockEventStreamDecoder(): TransformStream<Uint8Array, B
         try {
           const payload = JSON.parse(new TextDecoder().decode(payloadBuf));
           controller.enqueue({ eventType, payload });
-        } catch {
-          // skip malformed payload
+        } catch (e) {
+          console.warn(`[bedrock-events] Skipping malformed event payload (type=${eventType}): ${e instanceof Error ? e.message : String(e)}`);
         }
 
         buffer = buffer.slice(totalLength);

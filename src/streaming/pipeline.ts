@@ -8,7 +8,10 @@ export function chainTransformStreams<A, B, C>(
   first: TransformStream<A, B>,
   second: TransformStream<B, C>
 ): TransformStream<A, C> {
-  first.readable.pipeTo(second.writable).catch(() => {});
+  first.readable.pipeTo(second.writable).catch((err) => {
+    // Abort the downstream writable so consumers see the error instead of hanging
+    second.writable.abort(err).catch(() => {});
+  });
   return {
     writable: first.writable,
     readable: second.readable,

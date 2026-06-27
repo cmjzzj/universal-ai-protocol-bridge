@@ -228,7 +228,10 @@ export function createAnthropicInboundStreamTransformer(): TransformStream<Uint8
   const mapper = new TransformStream<import('../../streaming/adapters/sse.js').SSEEvent, CanonicalStreamEvent>({
     transform(chunk, controller) {
       let parsed: Record<string, unknown>;
-      try { parsed = JSON.parse(chunk.data); } catch { return; }
+      try { parsed = JSON.parse(chunk.data); } catch (e) {
+        controller.enqueue({ type: 'error', message: `Malformed SSE JSON from Anthropic: ${e instanceof Error ? e.message : String(e)}` });
+        return;
+      }
 
       const type = parsed['type'] as string;
       if (type === 'message_start') {

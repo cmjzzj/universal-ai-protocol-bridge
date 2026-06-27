@@ -291,7 +291,10 @@ export function createOpenAIInboundStreamTransformer(): TransformStream<Uint8Arr
     transform(chunk, controller) {
       if (chunk.data === '[DONE]') return;
       let parsed: Record<string, unknown>;
-      try { parsed = JSON.parse(chunk.data); } catch { return; }
+      try { parsed = JSON.parse(chunk.data); } catch (e) {
+        controller.enqueue({ type: 'error', message: `Malformed SSE JSON from OpenAI: ${e instanceof Error ? e.message : String(e)}` });
+        return;
+      }
 
       const usage = parsed['usage'] as Record<string, number> | undefined;
       if (usage) inputTokens = usage['prompt_tokens'] ?? inputTokens;
