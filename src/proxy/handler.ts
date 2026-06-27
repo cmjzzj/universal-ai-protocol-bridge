@@ -27,27 +27,46 @@ export async function handleProxyRequest(
   }
 
   // Translate to canonical format
-  const canonical = await sourceAdapter.parseRequest(body, request.headers, upstreamPath);
+  let canonical;
+  try {
+    canonical = await sourceAdapter.parseRequest(body, request.headers, upstreamPath);
+  } catch (err) {
+    return createErrorResponse(ErrorCode.INVALID_JSON, `Failed to parse ${config.sourceProtocol} request: ${err instanceof Error ? err.message : String(err)}`);
+  }
 
   // Apply model mapping (with wildcard support)
   canonical.model = resolveModel(canonical.model, config.targetProtocol, config.modelMap, config.forceModel);
 
   // Serialize to target format with effective auth
-  const serialized = await targetAdapter.serializeRequest(canonical, { ...config, auth: effectiveAuth });
+  let serialized;
+  try {
+    serialized = await targetAdapter.serializeRequest(canonical, { ...config, auth: effectiveAuth });
+  } catch (err) {
+    return createErrorResponse(ErrorCode.PROXY_ERROR, `Failed to serialize request for ${config.targetProtocol}: ${err instanceof Error ? err.message : String(err)}`);
+  }
 
   // Handle Bedrock SigV4 signing (special case: signing requires async crypto)
   if (config.targetProtocol === 'bedrock') {
     const bedrockAuthStr = serialized.headers['__bedrock_auth__'];
     if (bedrockAuthStr) {
       delete serialized.headers['__bedrock_auth__'];
-      const bedrockAuth = JSON.parse(bedrockAuthStr) as { accessKeyId: string; secretAccessKey: string; sessionToken?: string; region: string };
+      let bedrockAuth: { accessKeyId: string; secretAccessKey: string; sessionToken?: string; region: string };
+      try {
+        bedrockAuth = JSON.parse(bedrockAuthStr) as typeof bedrockAuth;
+      } catch {
+        return createErrorResponse(ErrorCode.INTERNAL_ERROR, 'Failed to parse Bedrock auth configuration');
+      }
       const bodyStr = JSON.stringify(serialized.body);
       const url = new URL(serialized.url);
-      const signedHeaders = await signRequest('POST', url, serialized.headers, bodyStr, {
-        ...bedrockAuth,
-        service: 'bedrock-runtime',
-      });
-      Object.assign(serialized.headers, signedHeaders);
+      try {
+        const signedHeaders = await signRequest('POST', url, serialized.headers, bodyStr, {
+          ...bedrockAuth,
+          service: 'bedrock-runtime',
+        });
+        Object.assign(serialized.headers, signedHeaders);
+      } catch (err) {
+        return createErrorResponse(ErrorCode.INTERNAL_ERROR, `Bedrock SigV4 signing failed: ${err instanceof Error ? err.message : String(err)}`);
+      }
     }
   }
 
@@ -99,11 +118,26 @@ export async function handleProxyRequest(
   }
 
   // Non-streaming: parse and re-serialize
-  const upstreamBody = await upstreamResponse.json();
-  const canonicalResponse = await targetAdapter.parseResponse(upstreamBody, upstreamResponse.status);
+  let upstreamBody: unknown;
+  try {
+    upstreamBody = await upstreamResponse.json();
+  } catch (err) {
+    return createErrorResponse(ErrorCode.UPSTREAM_ERROR, `Failed to parse upstream JSON response: ${err instanceof Error ? err.message : String(err)}`);
+  }
+
+  let canonicalResponse;
+  try {
+    canonicalResponse = await targetAdapter.parseResponse(upstreamBody, upstreamResponse.status);
+  } catch (err) {
+    return createErrorResponse(ErrorCode.UPSTREAM_ERROR, `Failed to translate upstream ${config.targetProtocol} response: ${err instanceof Error ? err.message : String(err)}`);
+  }
 
   // Preserve the model name the client requested
   canonicalResponse.model = canonical.model;
 
-  return sourceAdapter.serializeResponse(canonicalResponse);
+  try {
+    return sourceAdapter.serializeResponse(canonicalResponse);
+  } catch (err) {
+    return createErrorResponse(ErrorCode.INTERNAL_ERROR, `Failed to serialize ${config.sourceProtocol} response: ${err instanceof Error ? err.message : String(err)}`);
+  }
 }

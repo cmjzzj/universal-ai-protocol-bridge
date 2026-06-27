@@ -16,8 +16,8 @@ export function createJSONLinesDecoder(): TransformStream<Uint8Array, unknown> {
         if (!trimmed) continue;
         try {
           controller.enqueue(JSON.parse(trimmed));
-        } catch {
-          // skip malformed lines
+        } catch (e) {
+          console.warn(`[jsonlines] Skipping malformed JSON line: ${e instanceof Error ? e.message : String(e)}`);
         }
       }
     },
@@ -25,8 +25,8 @@ export function createJSONLinesDecoder(): TransformStream<Uint8Array, unknown> {
       if (buffer.trim()) {
         try {
           controller.enqueue(JSON.parse(buffer.trim()));
-        } catch {
-          // ignore
+        } catch (e) {
+          console.warn(`[jsonlines] Skipping malformed trailing JSON: ${e instanceof Error ? e.message : String(e)}`);
         }
       }
     }

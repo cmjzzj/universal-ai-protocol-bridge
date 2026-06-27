@@ -71,7 +71,10 @@ export function createBedrockInboundStreamTransformer(): TransformStream<Uint8Ar
         const bytes = payload['bytes'] as string | undefined;
         if (!bytes) return;
         let parsed: Record<string, unknown>;
-        try { parsed = JSON.parse(atob(bytes)); } catch { return; }
+        try { parsed = JSON.parse(atob(bytes)); } catch (e) {
+          controller.enqueue({ type: 'error', message: `Malformed Bedrock event payload: ${e instanceof Error ? e.message : String(e)}` });
+          return;
+        }
 
         const type = parsed['type'] as string;
         if (type === 'message_start') {

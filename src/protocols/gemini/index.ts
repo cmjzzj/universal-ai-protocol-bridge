@@ -215,7 +215,10 @@ export function createGeminiInboundStreamTransformer(): TransformStream<Uint8Arr
   const mapper = new TransformStream<import('../../streaming/adapters/sse.js').SSEEvent, CanonicalStreamEvent>({
     transform(chunk, controller) {
       let parsed: Record<string, unknown>;
-      try { parsed = JSON.parse(chunk.data); } catch { return; }
+      try { parsed = JSON.parse(chunk.data); } catch (e) {
+        controller.enqueue({ type: 'error', message: `Malformed SSE JSON from Gemini: ${e instanceof Error ? e.message : String(e)}` });
+        return;
+      }
 
       if (first) {
         first = false;

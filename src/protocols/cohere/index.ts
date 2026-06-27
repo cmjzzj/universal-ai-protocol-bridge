@@ -36,7 +36,9 @@ export function parseCohereRequest(body: unknown): CanonicalRequest {
     if (toolCalls) {
       for (const tc of toolCalls) {
         const fn = tc['function'] as Record<string, string> | undefined;
-        content.push({ type: 'tool_call', id: tc['id'] as string, name: fn?.['name'] ?? '', arguments: JSON.parse(fn?.['arguments'] ?? '{}') });
+        let args: Record<string, unknown>;
+        try { args = JSON.parse(fn?.['arguments'] ?? '{}'); } catch { args = {}; }
+        content.push({ type: 'tool_call', id: tc['id'] as string, name: fn?.['name'] ?? '', arguments: args });
       }
     }
 
@@ -121,7 +123,9 @@ export function parseCohereResponse(body: unknown): CanonicalResponse {
   if (toolCalls) {
     for (const tc of toolCalls) {
       const fn = tc['function'] as Record<string, string>;
-      content.push({ type: 'tool_call', id: tc['id'] as string, name: fn['name'] ?? '', arguments: JSON.parse(fn['arguments'] ?? '{}') });
+      let args: Record<string, unknown>;
+      try { args = JSON.parse(fn['arguments'] ?? '{}'); } catch { args = {}; }
+      content.push({ type: 'tool_call', id: tc['id'] as string, name: fn['name'] ?? '', arguments: args });
     }
   }
 
@@ -156,7 +160,10 @@ export function createCohereInboundStreamTransformer(): TransformStream<Uint8Arr
   const mapper = new TransformStream<import('../../streaming/adapters/sse.js').SSEEvent, CanonicalStreamEvent>({
     transform(chunk, controller) {
       let parsed: Record<string, unknown>;
-      try { parsed = JSON.parse(chunk.data); } catch { return; }
+      try { parsed = JSON.parse(chunk.data); } catch (e) {
+        controller.enqueue({ type: 'error', message: `Malformed SSE JSON from Cohere: ${e instanceof Error ? e.message : String(e)}` });
+        return;
+      }
       const type = parsed['type'] as string;
       if (type === 'message-start') {
         if (first) { first = false; controller.enqueue({ type: 'message_start', id: parsed['id'] as string ?? crypto.randomUUID(), model: '', inputTokens: 0 }); }
