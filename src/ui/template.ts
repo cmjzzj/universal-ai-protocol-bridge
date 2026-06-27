@@ -1,4 +1,16 @@
+function escapeJsString(s: string): string {
+  return s
+    .replace(/\\/g, '\\\\')
+    .replace(/'/g, "\\'")
+    .replace(/"/g, '\\"')
+    .replace(/</g, '\\x3c')
+    .replace(/>/g, '\\x3e')
+    .replace(/\n/g, '\\n')
+    .replace(/\r/g, '\\r');
+}
+
 export function getUITemplate(workerUrl: string): string {
+  const safeWorkerUrl = escapeJsString(workerUrl);
   return `<!DOCTYPE html>
 <html lang="zh-CN">
 <head>
@@ -662,7 +674,7 @@ export function getUITemplate(workerUrl: string): string {
   </footer>
 </div>
 <script>
-const WORKER_URL = '${workerUrl}';
+const WORKER_URL = '${safeWorkerUrl}';
 
 const I18N = {
   zh: {
